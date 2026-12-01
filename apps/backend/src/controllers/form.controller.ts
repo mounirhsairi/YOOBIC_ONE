@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { FormTemplate, Task } from '../models';
+import { FormTemplate, Task, TaskSubmission } from '../models';
 
 export const listForms = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -110,6 +110,41 @@ export const getMission = async (req: Request, res: Response): Promise<void> => 
       }
     }
 
+    // Merge answers from formProgress + latest submission (so operator/admin always see full answers)
+    const submissions = await TaskSubmission.findAll({
+      where: { taskId: task.id },
+      order: [['submittedAt', 'DESC']],
+      limit: 5,
+    });
+    const mergedAnswers: Record<string, any> = { ...((task.formProgress as any)?.answers || {}) };
+    for (const sub of submissions) {
+      const cr = (sub as any).checklistResponses || {};
+      Object.keys(cr).forEach((k) => {
+        if (cr[k] !== undefined && cr[k] !== null && cr[k] !== '') mergedAnswers[k] = cr[k];
+      });
+    }
+    // Prefer latest submission overwriting
+    if (submissions[0]) {
+      const latest = (submissions[0] as any).checklistResponses || {};
+      Object.assign(mergedAnswers, latest);
+    }
+
+    const baseProgress = (task.formProgress as any) || {
+      startedAt: null,
+      currentPageIndex: 0,
+      completedPages: [],
+    };
+    const progress = {
+      ...baseProgress,
+      answers: mergedAnswers,
+      completedPages:
+        baseProgress.completedPages?.length > 0
+          ? baseProgress.completedPages
+          : pages.length
+            ? Array.from({ length: pages.length }, (_, i) => i)
+            : [],
+    };
+
     res.json({
       success: true,
       data: {
@@ -129,7 +164,13 @@ export const getMission = async (req: Request, res: Response): Promise<void> => 
               },
             }
           : null,
-        progress: task.formProgress || null,
+        progress,
+        submissions: submissions.map((s: any) => ({
+          id: s.id,
+          comment: s.comment,
+          submittedAt: s.submittedAt,
+          checklistResponses: s.checklistResponses,
+        })),
       },
     });
   } catch (error: any) {
@@ -145,6 +186,16 @@ export const startMission = async (req: Request, res: Response): Promise<void> =
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Mission not found' } });
       return;
     }
+    // Claim if unassigned
+    if (!task.assignedUserId) {
+      task.assignedUserId = req.user!.id;
+    } else if (task.assignedUserId !== req.user!.id && !req.user?.isSuperAdmin && !req.tenant?.permissions?.includes('tasks.view_all')) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Cette mission est déjà prise par un autre opérateur' },
+      });
+      return;
+    }
     if (!task.formProgress) {
       task.formProgress = {
         startedAt: new Date().toISOString(),
@@ -153,7 +204,9 @@ export const startMission = async (req: Request, res: Response): Promise<void> =
         completedPages: [],
       };
     }
-    if (task.status === 'TODO' || task.status === 'SCHEDULED') {
+    task.set('formProgress', task.formProgress);
+    task.changed('formProgress', true);
+    if (task.status === 'TODO' || task.status === 'SCHEDULED' || task.status === 'REJECTED') {
       task.status = 'IN_PROGRESS';
     }
     await task.save();
@@ -195,14 +248,18 @@ export const saveMissionProgress = async (req: Request, res: Response): Promise<
       answers: {},
       completedPages: [],
     };
+    const mergedAnswers = { ...(prev.answers || {}), ...(answers || {}) };
     task.formProgress = {
       ...prev,
-      answers: { ...(prev.answers || {}), ...(answers || {}) },
+      answers: mergedAnswers,
       currentPageIndex: currentPageIndex ?? prev.currentPageIndex,
       completedPages: completedPages ?? prev.completedPages,
       updatedAt: new Date().toISOString(),
     };
-    if (task.status === 'TODO') task.status = 'IN_PROGRESS';
+    // Sequelize JSON columns need explicit change flag
+    task.set('formProgress', task.formProgress);
+    task.changed('formProgress', true);
+    if (task.status === 'TODO' || task.status === 'SCHEDULED') task.status = 'IN_PROGRESS';
     await task.save();
     res.json({ success: true, data: { progress: task.formProgress } });
   } catch (error: any) {

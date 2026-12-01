@@ -51,7 +51,7 @@ type MissionData = {
   } | null;
 };
 
-type ViewMode = 'detail' | 'summary' | 'page';
+type ViewMode = 'detail' | 'summary' | 'page' | 'review';
 
 export default function MissionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -71,10 +71,21 @@ export default function MissionScreen() {
       if (res.success && res.data) {
         setData(res.data);
         const prog = res.data.progress;
-        setAnswers(prog?.answers || {});
-        if (prog?.startedAt) {
-          setView('summary');
-          setPageIndex(prog.currentPageIndex || 0);
+        // Merge server answers with any local answers already typed (never wipe richer local state)
+        const serverAnswers = prog?.answers || {};
+        setAnswers((prev) => {
+          // Prefer server answers for submitted missions (authoritative)
+          const status = res.data.task?.status;
+          if (['SUBMITTED', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'].includes(status)) {
+            return { ...serverAnswers };
+          }
+          return { ...serverAnswers, ...prev };
+        });
+        const status = res.data.task?.status;
+        if (['SUBMITTED', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'].includes(status)) {
+          setView('review');
+        } else if (prog?.startedAt || status === 'IN_PROGRESS') {
+          setView((v) => (v === 'detail' ? 'summary' : v));
         } else {
           setView('detail');
         }
@@ -135,27 +146,90 @@ export default function MissionScreen() {
     ]);
   };
 
-  const saveAndGo = async (nextIndex: number, markCurrentComplete: boolean) => {
+  const isPageComplete = (idx: number, ans: Record<string, any>) => {
+    const page = pages[idx];
+    if (!page) return false;
+    const required = (page.fields || []).filter(
+      (f) => f.required && !['info', 'instruction', 'image', 'document'].includes(f.type)
+    );
+    if (required.length === 0) {
+      // page complete if every interactive field has a value OR page has no interactive fields
+      const interactive = (page.fields || []).filter(
+        (f) => !['info', 'instruction', 'image', 'document'].includes(f.type)
+      );
+      if (interactive.length === 0) return true;
+      return interactive.every((f) => {
+        const v = ans[f.id];
+        if (v === undefined || v === null || v === '') return false;
+        if (Array.isArray(v) && v.length === 0) return false;
+        return true;
+      });
+    }
+    return required.every((f) => {
+      const v = ans[f.id];
+      if (v === undefined || v === null || v === '') return false;
+      if (Array.isArray(v) && v.length === 0) return false;
+      return true;
+    });
+  };
+
+  const saveAndGo = async (nextIndex: number, tryMarkComplete: boolean) => {
     if (!id) return;
     setSaving(true);
     try {
-      const completed = new Set(data?.progress?.completedPages || []);
-      if (markCurrentComplete) completed.add(pageIndex);
+      const snapshotAnswers = { ...answers };
+      const completed = new Set<number>(data?.progress?.completedPages || []);
+      // Only mark current page complete if all required answers are filled
+      if (tryMarkComplete && isPageComplete(pageIndex, snapshotAnswers)) {
+        completed.add(pageIndex);
+      } else if (tryMarkComplete && !isPageComplete(pageIndex, snapshotAnswers)) {
+        // Leaving incomplete page — allow navigation but do not mark complete
+        completed.delete(pageIndex);
+        if (nextIndex >= pages.length) {
+          Alert.alert(
+            'Page incomplète',
+            "Répondez à toutes les questions obligatoires avant d'envoyer la mission."
+          );
+          setSaving(false);
+          return;
+        }
+      }
+
       await mobileApiClient.saveMissionProgress(id, {
-        answers,
-        currentPageIndex: nextIndex,
+        answers: snapshotAnswers,
+        currentPageIndex: nextIndex >= pages.length ? Math.max(pages.length - 1, 0) : nextIndex,
         completedPages: Array.from(completed),
       });
-      await load();
+
+      // Update local progress mirror without wiping answers
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              progress: {
+                ...(prev.progress || {}),
+                answers: snapshotAnswers,
+                currentPageIndex: nextIndex >= pages.length ? pageIndex : nextIndex,
+                completedPages: Array.from(completed),
+                startedAt: prev.progress?.startedAt || new Date().toISOString(),
+              },
+            }
+          : prev
+      );
+
       if (nextIndex >= pages.length) {
-        // final submit via existing task submit if available
         try {
-          await mobileApiClient.submitTask?.(id, {
+          await mobileApiClient.submitTask(id, {
             comment: 'Formulaire mission complété',
-            checklistResponses: answers,
+            checklistResponses: snapshotAnswers,
+            evidence: [],
           });
-        } catch {
-          // optional
+        } catch (submitErr: any) {
+          Alert.alert(
+            'Envoi partiel',
+            submitErr?.message || 'Progression sauvegardée mais validation serveur incomplète'
+          );
+          return;
         }
         Alert.alert('Envoyé', 'Mission envoyée avec succès', [
           { text: 'OK', onPress: () => router.back() },
@@ -171,18 +245,8 @@ export default function MissionScreen() {
     }
   };
 
-  const pickPhoto = async (field: Field) => {
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Permission', 'Autorisez la caméra pour ajouter des photos');
-      return;
-    }
-    const result = await ImagePicker.launchCameraAsync({
-      quality: 0.7,
-      allowsEditing: false,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
-    const uri = result.assets[0].uri;
+
+  const addPhotoUri = (field: Field, uri: string) => {
     const current = Array.isArray(answers[field.id]) ? answers[field.id] : [];
     const max = field.max || 5;
     if (current.length >= max) {
@@ -190,6 +254,62 @@ export default function MissionScreen() {
       return;
     }
     setAnswer(field.id, [...current, uri]);
+  };
+
+  const pickPhoto = async (field: Field) => {
+    Alert.alert('Ajouter une photo', 'Choisissez la source', [
+      {
+        text: 'Caméra',
+        onPress: async () => {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) {
+            Alert.alert('Permission', 'Autorisez la caméra');
+            return;
+          }
+          const result = await ImagePicker.launchCameraAsync({
+            quality: 0.55,
+            allowsEditing: false,
+            base64: true,
+          });
+          if (!result.canceled && result.assets?.[0]) {
+            const a = result.assets[0];
+            const dataUri = a.base64
+              ? `data:${a.mimeType || 'image/jpeg'};base64,${a.base64}`
+              : a.uri;
+            addPhotoUri(field, dataUri);
+          }
+        },
+      },
+      {
+        text: 'Galerie',
+        onPress: async () => {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) {
+            Alert.alert("Permission", "Autorisez l'accès à la galerie");
+            return;
+          }
+          const result = await ImagePicker.launchImageLibraryAsync({
+            quality: 0.55,
+            allowsMultipleSelection: true,
+            mediaTypes: ImagePicker.MediaTypeOptions.Images,
+            selectionLimit: field.max || 5,
+            base64: true,
+          });
+          if (result.canceled || !result.assets?.length) return;
+          let current = Array.isArray(answers[field.id]) ? [...answers[field.id]] : [];
+          const max = field.max || 5;
+          for (const asset of result.assets) {
+            if (current.length >= max) break;
+            const dataUri = asset.base64
+              ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
+              : asset.uri;
+            if (dataUri) current.push(dataUri);
+          }
+          setAnswer(field.id, current);
+        },
+      },
+      { text: 'Annuler', style: 'cancel' },
+    ]);
   };
 
   if (loading) {
@@ -227,7 +347,7 @@ export default function MissionScreen() {
           <Text style={styles.topTitle}>Mission</Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <View style={styles.iconBtn}><Ionicons name="download-outline" size={20} color="#2563EB" /></View>
-            <View style={styles.iconBtn}><Ionicons name="chatbubble-outline" size={20} color="#64748B" /></View>
+
           </View>
         </View>
 
@@ -376,6 +496,85 @@ export default function MissionScreen() {
     );
   }
 
+  
+  // ── REVIEW (submitted / validated — read-only) ──
+  if (view === 'review') {
+    const statusLabel: Record<string, string> = {
+      SUBMITTED: 'Soumise — en attente de validation',
+      APPROVED: 'Approuvée',
+      REJECTED: 'Rejetée',
+      COMPLETED: 'Terminée',
+      CANCELLED: 'Annulée',
+    };
+    return (
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <View style={styles.topBar}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
+            <Ionicons name="chevron-back" size={24} color="#0F172A" />
+          </TouchableOpacity>
+          <Text style={styles.topTitle} numberOfLines={1}>Compte rendu</Text>
+          <View style={styles.iconBtn} />
+        </View>
+        <ScrollView contentContainerStyle={styles.pad}>
+          <Text style={styles.missionTitle}>{task.title}</Text>
+          <View style={[styles.badgeSoft, { alignSelf: 'flex-start', marginBottom: 12, backgroundColor: '#EEF2FF' }]}>
+            <Text style={[styles.badgeSoftText, { color: '#4338CA' }]}>
+              {statusLabel[task.status] || task.status}
+            </Text>
+          </View>
+          <Text style={{ fontSize: 13, color: '#64748B', marginBottom: 16 }}>
+            Mission déjà envoyée. Voici vos réponses (lecture seule).
+          </Text>
+          {pages.map((page, pi) => (
+            <View key={page.id || pi} style={{ marginBottom: 20 }}>
+              <Text style={{ fontWeight: '700', fontSize: 15, color: '#0F172A', marginBottom: 8 }}>
+                {pi + 1}. {page.title}
+              </Text>
+              {page.fields.map((field) => (
+                <FieldRenderer
+                  key={field.id}
+                  field={field}
+                  value={answers[field.id]}
+                  onChange={() => {}}
+                  onPickPhoto={() => {}}
+                  readOnly
+                />
+              ))}
+            </View>
+          ))}
+          {pages.length === 0 && Object.keys(answers).length > 0 && (
+            <View style={{ gap: 8 }}>
+              {Object.entries(answers).map(([k, v]) => (
+                <View key={k} style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>{k}</Text>
+                  {Array.isArray(v) && v[0] && String(v[0]).startsWith('data:image') ? (
+                    <View style={styles.photoGrid}>
+                      {v.map((uri: string, i: number) => (
+                        <Image key={i} source={{ uri }} style={styles.photoThumb} />
+                      ))}
+                    </View>
+                  ) : (
+                    <Text style={{ fontWeight: '600', color: '#0F172A' }}>
+                      {Array.isArray(v) ? v.join(', ') : String(v ?? '—')}
+                    </Text>
+                  )}
+                </View>
+              ))}
+            </View>
+          )}
+          {pages.length === 0 && Object.keys(answers).length === 0 && (
+            <Text style={{ color: '#94A3B8' }}>Aucune réponse enregistrée pour cette mission.</Text>
+          )}
+        </ScrollView>
+        <View style={styles.footer}>
+          <TouchableOpacity style={[styles.btnPrimary, { flex: 1 }]} onPress={() => router.back()}>
+            <Text style={styles.btnPrimaryText}>Retour</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   // ── PAGE RUNNER ──
   const page = pages[pageIndex];
   if (!page) {
@@ -472,11 +671,13 @@ function FieldRenderer({
   value,
   onChange,
   onPickPhoto,
+  readOnly = false,
 }: {
   field: Field;
   value: any;
   onChange: (v: any) => void;
   onPickPhoto: () => void;
+  readOnly?: boolean;
 }) {
   if (field.type === 'instruction' || field.type === 'info') {
     return (
@@ -524,14 +725,20 @@ function FieldRenderer({
     return (
       <View style={styles.fieldCard}>
         <Text style={styles.fieldLabel}>{field.label}</Text>
-        <Text style={styles.hint}>Max: {field.max || 5}</Text>
+        {!readOnly && <Text style={styles.hint}>Max: {field.max || 5} — caméra ou galerie</Text>}
         <View style={styles.photoGrid}>
           {photos.map((uri, i) => (
-            <Image key={i} source={{ uri }} style={styles.photoThumb} />
+            <Image key={i} source={{ uri }} style={styles.photoThumb} resizeMode="cover" />
           ))}
-          <TouchableOpacity style={styles.photoAdd} onPress={onPickPhoto}>
-            <Ionicons name="camera" size={28} color="#2563EB" />
-          </TouchableOpacity>
+          {!readOnly && (
+            <TouchableOpacity style={styles.photoAdd} onPress={onPickPhoto}>
+              <Ionicons name="camera" size={28} color="#2563EB" />
+              <Text style={{ fontSize: 10, color: '#2563EB', marginTop: 4 }}>Ajouter</Text>
+            </TouchableOpacity>
+          )}
+          {readOnly && photos.length === 0 && (
+            <Text style={styles.hint}>Aucune photo</Text>
+          )}
         </View>
       </View>
     );
@@ -549,7 +756,7 @@ function FieldRenderer({
               <TouchableOpacity
                 key={opt}
                 style={[styles.yesNoBtn, value === opt && styles.yesNoBtnActive]}
-                onPress={() => onChange(opt)}
+                onPress={() => { if (!readOnly) onChange(opt); }}
               >
                 <Text style={[styles.yesNoText, value === opt && styles.yesNoTextActive]}>{opt}</Text>
               </TouchableOpacity>
@@ -557,7 +764,7 @@ function FieldRenderer({
           </View>
         ) : (
           opts.map((opt) => (
-            <TouchableOpacity key={opt} style={styles.radioRow} onPress={() => onChange(opt)}>
+            <TouchableOpacity key={opt} style={styles.radioRow} onPress={() => { if (!readOnly) onChange(opt); }}>
               <Text style={styles.radioLabel}>{opt}</Text>
               <View style={[styles.radioOuter, value === opt && styles.radioOuterOn]}>
                 {value === opt && <View style={styles.radioInner} />}
@@ -575,7 +782,7 @@ function FieldRenderer({
       <View style={styles.fieldCard}>
         <Text style={styles.fieldLabel}>{field.label}</Text>
         {opts.map((opt) => (
-          <TouchableOpacity key={opt} style={styles.radioRow} onPress={() => onChange(opt)}>
+          <TouchableOpacity key={opt} style={styles.radioRow} onPress={() => { if (!readOnly) onChange(opt); }}>
             <Text style={styles.radioLabel}>{opt}</Text>
             <View style={[styles.radioOuter, value === opt && styles.radioOuterOn]}>
               {value === opt && <View style={styles.radioInner} />}

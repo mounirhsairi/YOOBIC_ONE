@@ -197,6 +197,14 @@ export default function AppRoot() {
 
   // Store creation modal
   const [showCreateStoreModal, setShowCreateStoreModal] = useState(false);
+  const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const [geocodeLoading, setGeocodeLoading] = useState(false);
+  const [geocodeHint, setGeocodeHint] = useState('');
+  const [inspectionDetail, setInspectionDetail] = useState<any | null>(null);
+  const [inspectionLoading, setInspectionLoading] = useState(false);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxScale, setLightboxScale] = useState(1);
+  const [newStoreOrgId, setNewStoreOrgId] = useState('');
   const [newStoreName, setNewStoreName] = useState('');
   const [newStoreCode, setNewStoreCode] = useState('');
   const [newStoreAddress, setNewStoreAddress] = useState('');
@@ -245,6 +253,56 @@ export default function AppRoot() {
   // Filter states
   const [taskFilter, setTaskFilter] = useState<'ALL' | 'TODO' | 'IN_PROGRESS' | 'SUBMITTED' | 'APPROVED' | 'REJECTED'>('ALL');
   const [taskSearch, setTaskSearch] = useState('');
+  const [taskStoreFilter, setTaskStoreFilter] = useState('');
+  const [storeSearch, setStoreSearch] = useState('');
+  const [storeProvinceFilter, setStoreProvinceFilter] = useState('');
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [employeeStatusFilter, setEmployeeStatusFilter] = useState('ALL');
+  const [formSearch, setFormSearch] = useState('');
+  const [orgSearch, setOrgSearch] = useState('');
+  type DayHours = { open: boolean; from: string; to: string };
+  type WeekHours = Record<string, DayHours>;
+  const defaultWeekHours = (): WeekHours => ({
+    mon: { open: true, from: '09:00', to: '17:00' },
+    tue: { open: true, from: '09:00', to: '17:00' },
+    wed: { open: true, from: '09:00', to: '17:00' },
+    thu: { open: true, from: '09:00', to: '17:00' },
+    fri: { open: true, from: '09:00', to: '17:00' },
+    sat: { open: false, from: '09:00', to: '17:00' },
+    sun: { open: false, from: '09:00', to: '17:00' },
+  });
+  const [weekHours, setWeekHours] = useState<WeekHours>(defaultWeekHours());
+  const DAY_LABELS: Record<string, string> = {
+    mon: 'Lundi', tue: 'Mardi', wed: 'Mercredi', thu: 'Jeudi',
+    fri: 'Vendredi', sat: 'Samedi', sun: 'Dimanche',
+  };
+  const DAY_SHORT: Record<string, string> = {
+    mon: 'Lun', tue: 'Mar', wed: 'Mer', thu: 'Jeu', fri: 'Ven', sat: 'Sam', sun: 'Dim',
+  };
+  const serializeWeekHours = (wh: WeekHours) => {
+    return (['mon','tue','wed','thu','fri','sat','sun'] as const)
+      .filter((d) => wh[d]?.open)
+      .map((d) => `${DAY_SHORT[d]} ${wh[d].from}-${wh[d].to}`)
+      .join('; ') || '';
+  };
+  const parseWeekHours = (s?: string | null): WeekHours => {
+    const base = defaultWeekHours();
+    Object.keys(base).forEach((k) => { base[k] = { ...base[k], open: false }; });
+    if (!s || !s.trim()) return defaultWeekHours();
+    // Try "Lun 09:00-17:00; Mar 09:00-17:00"
+    const rev: Record<string, string> = { Lun: 'mon', Mar: 'tue', Mer: 'wed', Jeu: 'thu', Ven: 'fri', Sam: 'sat', Dim: 'sun' };
+    s.split(';').forEach((part) => {
+      const m = part.trim().match(/^(Lun|Mar|Mer|Jeu|Ven|Sam|Dim)\s+(\d{1,2}:\d{2})-(\d{1,2}:\d{2})/i);
+      if (m) {
+        const key = rev[m[1]];
+        if (key) base[key] = { open: true, from: m[2].padStart(5, '0'), to: m[3].padStart(5, '0') };
+      }
+    });
+    // if nothing matched, keep defaults open weekdays
+    if (!Object.values(base).some((d) => d.open)) return defaultWeekHours();
+    return base;
+  };
+
 
   // ─────────────────────────────────────────────────────────────────────────
   // Authentication & Session Bootstrap
@@ -747,6 +805,143 @@ export default function AppRoot() {
     }
   };
 
+  
+  const handleGeocodeStore = async () => {
+    setGeocodeLoading(true);
+    setGeocodeHint('');
+    try {
+      const res = await apiClient.geocodeStoreAddress({
+        address: newStoreAddress.trim() || undefined,
+        city: newStoreCity.trim() || undefined,
+        province: newStoreProvince || undefined,
+        postalCode: newStorePostalCode.trim() || undefined,
+        country: newStoreCountry || 'Canada',
+      });
+      if (res.success && res.data) {
+        setNewStoreLat(String(res.data.latitude));
+        setNewStoreLng(String(res.data.longitude));
+        if (res.data.city && !newStoreCity.trim()) setNewStoreCity(res.data.city);
+        if (res.data.postalCode && !newStorePostalCode.trim()) setNewStorePostalCode(res.data.postalCode);
+        setGeocodeHint(res.data.displayName || 'Position trouvée');
+      } else {
+        setGeocodeHint(res.error?.message || 'Adresse introuvable. Vérifiez le code postal canadien.');
+      }
+    } catch (e: any) {
+      setGeocodeHint(e.message || 'Erreur géocodage');
+    } finally {
+      setGeocodeLoading(false);
+    }
+  };
+
+  const openEditStore = (store: any) => {
+    setEditingStoreId(store.id);
+    setNewStoreOrgId(store.organizationId || currentOrg?.id || '');
+    setNewStoreName(store.name || '');
+    setNewStoreCode(store.code || '');
+    setNewStoreAddress(store.address || '');
+    setNewStoreCity(store.city || '');
+    setNewStoreProvince(store.province || 'QC');
+    setNewStorePostalCode(store.postalCode || '');
+    setNewStoreCountry(store.country || 'Canada');
+    setNewStorePhone(store.phone || '');
+    setNewStoreTimezone(store.timezone || 'America/Toronto');
+    setNewStoreLat(store.latitude != null ? String(store.latitude) : '');
+    setNewStoreLng(store.longitude != null ? String(store.longitude) : '');
+    setNewStoreHours(store.openingHours || '');
+    setWeekHours(parseWeekHours(store.openingHours));
+    setNewStoreNotes(store.notes || '');
+    setGeocodeHint('');
+    setShowCreateStoreModal(true);
+  };
+
+  const handleDeleteStore = async (id: string) => {
+    if (!confirm('Supprimer ce magasin ? Les missions liées resteront mais sans site.')) return;
+    const res = await apiClient.deleteStore(id);
+    if (res.success) {
+      setStores((prev) => prev.filter((s) => s.id !== id));
+    } else {
+      alert(res.error?.message || 'Suppression impossible');
+    }
+  };
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newStoreName.trim() || !newStoreCode.trim()) return;
+    setActionLoading(true);
+    try {
+      const payload: any = {
+        organizationId: newStoreOrgId || currentOrg?.id || undefined,
+        name: newStoreName.trim(),
+        code: newStoreCode.trim().toUpperCase(),
+        address: newStoreAddress.trim() || undefined,
+        city: newStoreCity.trim() || undefined,
+        province: newStoreProvince || undefined,
+        postalCode: newStorePostalCode.trim().toUpperCase() || undefined,
+        country: newStoreCountry || 'Canada',
+        phone: newStorePhone.trim() || undefined,
+        timezone: newStoreTimezone || 'America/Toronto',
+        latitude: newStoreLat ? parseFloat(newStoreLat) : undefined,
+        longitude: newStoreLng ? parseFloat(newStoreLng) : undefined,
+        openingHours: serializeWeekHours(weekHours) || newStoreHours.trim() || undefined,
+        notes: newStoreNotes.trim() || undefined,
+      };
+      if (!payload.organizationId) {
+        alert('Choisissez une organisation pour ce magasin');
+        setActionLoading(false);
+        return;
+      }
+      let res;
+      if (editingStoreId) {
+        res = await apiClient.updateStore(editingStoreId, payload);
+      } else {
+        res = await apiClient.createStore(payload);
+      }
+      if (res.success) {
+        const list = await apiClient.getStores();
+        if (list.success) setStores(list.data || []);
+        setShowCreateStoreModal(false);
+        setEditingStoreId(null);
+      } else {
+        alert(res.error?.message || 'Erreur enregistrement magasin');
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRemoveEmployee = async (membershipId: string) => {
+    if (!confirm("Retirer cet utilisateur de l'organisation ?")) return;
+    const res = await apiClient.removeEmployee(membershipId);
+    if (res.success) {
+      setEmployees((prev) => prev.filter((e: any) => e.membershipId !== membershipId && e.id !== membershipId));
+      const list = await apiClient.getEmployees();
+      if (list.success) setEmployees(list.data || []);
+    } else {
+      alert(res.error?.message || 'Impossible de retirer');
+    }
+  };
+
+  const openInspectTask = async (task: any) => {
+    setSelectedTask(task);
+    setInspectionDetail(null);
+    setIsRejecting(false);
+    setInspectionLoading(true);
+    try {
+      const res = await apiClient.getTask(task.id);
+      if (res.success && res.data) {
+        setSelectedTask(res.data);
+        setInspectionDetail(res.data);
+      } else {
+        setInspectionDetail(task);
+      }
+    } catch {
+      setInspectionDetail(task);
+    } finally {
+      setInspectionLoading(false);
+    }
+  };
+
+
   const handleCreateStore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStoreName.trim() || !newStoreCode.trim()) return;
@@ -1196,8 +1391,58 @@ export default function AppRoot() {
   // -------------------------------------------------------------------------
   const filteredTasks = tasks.filter((t) => {
     const matchesFilter = taskFilter === 'ALL' || t.status === taskFilter;
-    const matchesSearch = !taskSearch.trim() || t.title.toLowerCase().includes(taskSearch.toLowerCase());
-    return matchesFilter && matchesSearch;
+    const q = taskSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (t.title || '').toLowerCase().includes(q) ||
+      (t.category || '').toLowerCase().includes(q) ||
+      (t.store?.name || '').toLowerCase().includes(q) ||
+      (t.store?.code || '').toLowerCase().includes(q) ||
+      `${t.assignee?.firstName || ''} ${t.assignee?.lastName || ''}`.toLowerCase().includes(q);
+    const matchesStore = !taskStoreFilter || t.storeId === taskStoreFilter;
+    return matchesFilter && matchesSearch && matchesStore;
+  });
+
+  const filteredStores = stores.filter((s: any) => {
+    const q = storeSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (s.name || '').toLowerCase().includes(q) ||
+      (s.code || '').toLowerCase().includes(q) ||
+      (s.city || '').toLowerCase().includes(q) ||
+      (s.postalCode || '').toLowerCase().includes(q) ||
+      (s.address || '').toLowerCase().includes(q);
+    const matchesProvince = !storeProvinceFilter || s.province === storeProvinceFilter;
+    return matchesSearch && matchesProvince;
+  });
+
+  const filteredEmployees = employees.filter((emp: any) => {
+    const q = employeeSearch.trim().toLowerCase();
+    const name = `${emp.user?.firstName || ''} ${emp.user?.lastName || ''}`.toLowerCase();
+    const matchesSearch =
+      !q ||
+      name.includes(q) ||
+      (emp.user?.email || '').toLowerCase().includes(q) ||
+      (emp.role?.name || '').toLowerCase().includes(q) ||
+      (emp.role?.code || '').toLowerCase().includes(q) ||
+      (emp.store?.name || '').toLowerCase().includes(q);
+    const matchesStatus = employeeStatusFilter === 'ALL' || emp.status === employeeStatusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const filteredForms = forms.filter((f: any) => {
+    const q = formSearch.trim().toLowerCase();
+    return (
+      !q ||
+      (f.title || '').toLowerCase().includes(q) ||
+      (f.category || '').toLowerCase().includes(q) ||
+      (f.description || '').toLowerCase().includes(q)
+    );
+  });
+
+  const filteredOrgs = platformOrgs.filter((o: any) => {
+    const q = orgSearch.trim().toLowerCase();
+    return !q || (o.name || '').toLowerCase().includes(q) || (o.slug || '').toLowerCase().includes(q);
   });
 
   return (
@@ -1334,7 +1579,7 @@ export default function AppRoot() {
 
             {activeTab === 'locations' && (
               <button
-                onClick={() => setShowCreateStoreModal(true)}
+                onClick={() => { setEditingStoreId(null); setNewStoreOrgId(currentOrg?.id || platformOrgs[0]?.id || ''); setWeekHours(defaultWeekHours()); setNewStoreHours(serializeWeekHours(defaultWeekHours())); setGeocodeHint(''); setShowCreateStoreModal(true); }}
                 className="flex items-center gap-2 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -1532,15 +1777,27 @@ export default function AppRoot() {
                   ))}
                 </div>
 
-                <div className="relative w-64">
-                  <input
-                    type="text"
-                    value={taskSearch}
-                    onChange={(e) => setTaskSearch(e.target.value)}
-                    placeholder="Rechercher une mission..."
-                    className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                  />
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={taskStoreFilter}
+                    onChange={(e) => setTaskStoreFilter(e.target.value)}
+                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  >
+                    <option value="">Tous les magasins</option>
+                    {stores.map((s: any) => (
+                      <option key={s.id} value={s.id}>{s.code || s.name}</option>
+                    ))}
+                  </select>
+                  <div className="relative w-56">
+                    <input
+                      type="text"
+                      value={taskSearch}
+                      onChange={(e) => setTaskSearch(e.target.value)}
+                      placeholder="Titre, magasin, assigné..."
+                      className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                    />
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  </div>
                 </div>
               </div>
 
@@ -1606,7 +1863,7 @@ export default function AppRoot() {
                           </td>
                           <td className="py-3.5 px-5 text-right space-x-2">
                             <button
-                              onClick={() => setSelectedTask(t)}
+                              onClick={() => openInspectTask(t)}
                               className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg cursor-pointer"
                             >
                               Inspecter
@@ -1642,14 +1899,16 @@ export default function AppRoot() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleLoadDemoForms}
-                    disabled={actionLoading}
-                    className="px-3 py-2 bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-semibold rounded-xl border border-violet-200 transition"
-                  >
-                    ⚡ Charger démos RDTS
-                  </button>
+                  <div className="relative w-52">
+                    <input
+                      type="text"
+                      value={formSearch}
+                      onChange={(e) => setFormSearch(e.target.value)}
+                      placeholder="Rechercher un modèle..."
+                      className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  </div>
                   <button
                     type="button"
                     onClick={openNewFormBuilder}
@@ -1675,7 +1934,7 @@ export default function AppRoot() {
                       </button>
                     </div>
                   )}
-                  {forms.map((form: any) => {
+                  {filteredForms.map((form: any) => {
                     const pages = form.pages || [];
                     const fieldCount = pages.reduce((n: number, p: any) => n + (p.fields?.length || 0), 0);
                     return (
@@ -1872,9 +2131,36 @@ export default function AppRoot() {
           ────────────────────────────────────────────────────────────────── */}
           {activeTab === 'locations' && (
             <div className="space-y-4">
-              <p className="text-sm text-slate-500">{stores.length} site(s) — localisation Canada (adresse, province, GPS)</p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-slate-500">{filteredStores.length}/{stores.length} site(s) — Canada</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={storeProvinceFilter}
+                    onChange={(e) => setStoreProvinceFilter(e.target.value)}
+                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                  >
+                    <option value="">Toutes provinces</option>
+                    {['QC','ON','BC','AB','MB','SK','NS','NB','NL','PE','NT','YT','NU'].map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                  <div className="relative w-56">
+                    <input
+                      type="text"
+                      value={storeSearch}
+                      onChange={(e) => setStoreSearch(e.target.value)}
+                      placeholder="Nom, code, ville, code postal..."
+                      className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  </div>
+                </div>
+              </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {stores.map((store: any) => (
+                {filteredStores.length === 0 && (
+                  <div className="col-span-full text-center text-sm text-slate-400 py-10">Aucun magasin ne correspond aux filtres.</div>
+                )}
+                {filteredStores.map((store: any) => (
                   <div key={store.id} className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div>
@@ -1890,6 +2176,7 @@ export default function AppRoot() {
                     <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-2 border-t border-slate-100">
                       <div><span className="text-slate-400">Téléphone</span><br /><span className="font-semibold">{store.phone || '—'}</span></div>
                       <div><span className="text-slate-400">Horaires</span><br /><span className="font-semibold">{store.openingHours || '—'}</span></div>
+                      <div><span className="text-slate-400">Organisation</span><br /><span className="font-semibold">{store.organization?.name || currentOrg?.name || '—'}</span></div>
                       <div><span className="text-slate-400">GPS</span><br /><span className="font-semibold">{store.latitude != null && store.longitude != null ? `${store.latitude}, ${store.longitude}` : '—'}</span></div>
                       <div><span className="text-slate-400">Missions</span><br /><span className="font-bold text-slate-800">{tasks.filter((t: any) => t.storeId === store.id).length}</span></div>
                     </div>
@@ -1904,6 +2191,10 @@ export default function AppRoot() {
                       </a>
                     )}
                     {store.notes && <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-2">{store.notes}</p>}
+                    <div className="flex gap-2 pt-2 border-t border-slate-100">
+                      <button type="button" onClick={() => openEditStore(store)} className="flex-1 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold">Modifier</button>
+                      <button type="button" onClick={() => handleDeleteStore(store.id)} className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 text-[11px] font-bold">Suppr.</button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2174,6 +2465,31 @@ export default function AppRoot() {
           ────────────────────────────────────────────────────────────────── */}
           {activeTab === 'employees' && (
             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-500">{filteredEmployees.length}/{employees.length} collaborateur(s)</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['ALL', 'ACTIVE', 'DEACTIVATED', 'INVITED'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setEmployeeStatusFilter(st)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${employeeStatusFilter === st ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                    >
+                      {st === 'ALL' ? 'Tous' : st}
+                    </button>
+                  ))}
+                  <div className="relative w-52">
+                    <input
+                      type="text"
+                      value={employeeSearch}
+                      onChange={(e) => setEmployeeSearch(e.target.value)}
+                      placeholder="Nom, email, rôle, magasin..."
+                      className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                    />
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  </div>
+                </div>
+              </div>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50 text-slate-500 font-semibold">
@@ -2182,10 +2498,11 @@ export default function AppRoot() {
                     <th className="py-3.5 px-6">Rôle Opérationnel</th>
                     <th className="py-3.5 px-6">Magasin Affecté</th>
                     <th className="py-3.5 px-6">Statut</th>
+                    <th className="py-3.5 px-6 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {employees.map((emp) => (
+                  {filteredEmployees.map((emp) => (
                     <tr key={emp.id} className="hover:bg-slate-50/50">
                       <td className="py-3.5 px-6 font-bold text-slate-900">
                         {emp.user?.firstName} {emp.user?.lastName}
@@ -2198,9 +2515,35 @@ export default function AppRoot() {
                       </td>
                       <td className="py-3.5 px-6 text-slate-600">{emp.store?.name || 'Siège / Région'}</td>
                       <td className="py-3.5 px-6">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${emp.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
                           {emp.status}
                         </span>
+                      </td>
+                      <td className="py-3.5 px-6 text-right space-x-2">
+                        <select
+                          className="text-[11px] border border-slate-200 rounded-lg px-2 py-1 bg-white"
+                          defaultValue={emp.storeId || ''}
+                          onChange={async (e) => {
+                            const storeId = e.target.value || null;
+                            const res = await apiClient.updateEmployee(emp.id, { storeId });
+                            if (res.success) {
+                              const list = await apiClient.getEmployees();
+                              if (list.success) setEmployees(list.data || []);
+                            }
+                          }}
+                        >
+                          <option value="">— Magasin —</option>
+                          {stores.map((s: any) => (
+                            <option key={s.id} value={s.id}>{s.code || s.name}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEmployee(emp.id)}
+                          className="px-2 py-1 text-[11px] font-bold text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
+                        >
+                          Retirer
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -2361,22 +2704,208 @@ export default function AppRoot() {
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl text-xs space-y-1 text-slate-600">
-              <p><strong>Magasin:</strong> {selectedTask.store?.name || 'Downtown Supermarket #12'}</p>
-              <p><strong>Assigné à:</strong> {selectedTask.assignee?.firstName || 'Alex'} {selectedTask.assignee?.lastName || 'Frontline'}</p>
-              <p><strong>Statut actuel:</strong> <span className="font-bold text-slate-900">{selectedTask.status}</span></p>
+              <p><strong>Magasin:</strong> {selectedTask.store?.code ? `${selectedTask.store.code} — ` : ''}{selectedTask.store?.name || '—'}</p>
+              <p><strong>Assigné à:</strong> {selectedTask.assignee?.firstName || '—'} {selectedTask.assignee?.lastName || ''} {selectedTask.assignee?.email ? `(${selectedTask.assignee.email})` : ''}</p>
+              <p><strong>Statut:</strong> <span className="font-bold text-slate-900">{selectedTask.status}</span>
+                {selectedTask.formProgress?.startedAt && (
+                  <span className="ml-2 text-blue-600">Démarré {new Date(selectedTask.formProgress.startedAt).toLocaleString('fr-CA')}</span>
+                )}
+              </p>
+              <p><strong>Priorité / Catégorie:</strong> {selectedTask.priority || '—'} · {selectedTask.category || '—'}</p>
+              <p><strong>Échéance:</strong> {selectedTask.dueDate ? new Date(selectedTask.dueDate).toLocaleString('fr-CA') : '—'}</p>
+              {selectedTask.formTemplate && (
+                <p><strong>Formulaire:</strong> {selectedTask.formTemplate.title} ({(selectedTask.formTemplate.pages || []).length} pages)</p>
+              )}
             </div>
 
-            {/* Evidence Photo */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700">Preuve Photo Téléversée sur le Terrain</label>
-              <div className="w-full h-48 rounded-xl bg-slate-100 overflow-hidden relative border border-slate-200">
-                <img
-                  src="https://images.unsplash.com/photo-1578916171728-46686eac8d58?auto=format&fit=crop&w=600&q=80"
-                  alt="Preuve terrain"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
+            {inspectionLoading && (
+              <p className="text-xs text-blue-600 flex items-center gap-2"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Chargement du détail…</p>
+            )}
+
+            {/* Form progress by page — réponses opérateur */}
+            {(() => {
+              const pages = selectedTask.formTemplate?.pages || [];
+              // Merge answers: formProgress + all submissions (latest wins)
+              const merged: Record<string, any> = { ...(selectedTask.formProgress?.answers || {}) };
+              (selectedTask.submissions || []).forEach((sub: any) => {
+                const cr = sub.checklistResponses || {};
+                Object.keys(cr).forEach((k) => { merged[k] = cr[k]; });
+              });
+              const formatAnswer = (field: any, ans: any) => {
+                if (ans === undefined || ans === null || ans === '') return null;
+                if (field?.type === 'yes_no' || field?.type === 'boolean') {
+                  const v = String(ans).toLowerCase();
+                  if (['oui', 'yes', 'true', '1'].includes(v)) return 'Oui';
+                  if (['non', 'no', 'false', '0'].includes(v)) return 'Non';
+                  return String(ans);
+                }
+                if (Array.isArray(ans)) {
+                  if (ans.length === 0) return null;
+                  if (typeof ans[0] === 'string' && (ans[0].startsWith('file') || ans[0].startsWith('http') || ans[0].startsWith('data:') || ans[0].includes('/'))) {
+                    return `${ans.length} photo(s)`;
+                  }
+                  return ans.join(', ');
+                }
+                if (typeof ans === 'object') return JSON.stringify(ans);
+                return String(ans);
+              };
+              const pageHasAnswers = (page: any) =>
+                (page.fields || []).some((f: any) => {
+                  if (['info', 'instruction', 'image', 'document'].includes(f.type)) return false;
+                  const a = merged[f.id];
+                  return a !== undefined && a !== null && a !== '' && !(Array.isArray(a) && a.length === 0);
+                });
+
+              if (!pages.length && Object.keys(merged).length === 0) {
+                return (
+                  <p className="text-xs text-slate-500 italic">Aucune réponse formulaire enregistrée pour cette mission.</p>
+                );
+              }
+
+              return (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">Réponses de l&apos;opérateur</label>
+                    <span className="text-[10px] font-bold text-slate-500">
+                      {Object.keys(merged).filter((k) => merged[k] !== '' && merged[k] != null).length} réponse(s)
+                    </span>
+                  </div>
+
+                  {pages.length > 0 ? (
+                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                      {pages.map((page: any, pi: number) => {
+                        const done =
+                          (selectedTask.formProgress?.completedPages || []).includes(pi) ||
+                          pageHasAnswers(page) ||
+                          selectedTask.status === 'SUBMITTED' ||
+                          selectedTask.status === 'APPROVED';
+                        const fields = (page.fields || []).filter(
+                          (f: any) => !['info', 'instruction', 'image', 'document'].includes(f.type)
+                        );
+                        return (
+                          <div
+                            key={page.id || pi}
+                            className={`rounded-xl border p-3 text-xs ${
+                              done ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="flex justify-between font-bold text-slate-800 mb-2">
+                              <span>
+                                Page {pi + 1}: {page.title}
+                              </span>
+                              <span className={done ? 'text-emerald-600' : 'text-amber-600'}>
+                                {done ? 'Complétée' : 'Incomplète'}
+                              </span>
+                            </div>
+                            <div className="space-y-2">
+                              {fields.map((f: any) => {
+                                const raw = merged[f.id];
+                                const display = formatAnswer(f, raw);
+                                const isPhoto =
+                                  f.type === 'photo' ||
+                                  (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === 'string');
+                                return (
+                                  <div
+                                    key={f.id}
+                                    className="rounded-lg bg-white border border-slate-100 px-3 py-2 flex flex-col gap-1"
+                                  >
+                                    <span className="text-slate-500 text-[11px]">{f.label}</span>
+                                    {display == null ? (
+                                      <span className="text-slate-300 italic text-[11px]">Sans réponse</span>
+                                    ) : isPhoto && Array.isArray(raw) ? (
+                                      <div className="flex flex-wrap gap-2 mt-1">
+                                        {raw.map((uri: string, i: number) => (
+                                          <a
+                                            key={i}
+                                            href={uri.startsWith('http') || uri.startsWith('data:') ? uri : '#'}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="block"
+                                          >
+                                            {(uri.startsWith('data:image') || uri.startsWith('http')) ? (
+                                              <img
+                                                src={uri}
+                                                alt={`Photo ${i + 1}`}
+                                                className="w-20 h-20 object-cover rounded-lg border border-slate-200 cursor-zoom-in hover:ring-2 hover:ring-blue-400"
+                                                onClick={(e) => {
+                                                  e.preventDefault();
+                                                  e.stopPropagation();
+                                                  setLightboxSrc(uri);
+                                                  setLightboxScale(1);
+                                                }}
+                                              />
+                                            ) : (
+                                              <span className="text-[11px] font-bold text-blue-600 underline">Photo {i + 1}</span>
+                                            )}
+                                          </a>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <span
+                                        className={`font-bold text-sm ${
+                                          display === 'Oui'
+                                            ? 'text-emerald-700'
+                                            : display === 'Non'
+                                            ? 'text-red-600'
+                                            : 'text-slate-900'
+                                        }`}
+                                      >
+                                        {display}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              {fields.length === 0 && (
+                                <p className="text-[11px] text-slate-400">Pas de champs à remplir sur cette page.</p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 p-3 space-y-2 max-h-64 overflow-y-auto">
+                      {Object.entries(merged).map(([key, val]) => (
+                        <div key={key} className="flex justify-between gap-2 text-xs border-b border-slate-50 pb-1">
+                          <span className="text-slate-500">{key}</span>
+                          <span className="font-bold text-slate-900 text-right">
+                            {Array.isArray(val) ? `${val.length} élément(s)` : String(val)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(selectedTask.submissions || []).length > 0 && (
+                    <div className="space-y-1 pt-2 border-t border-slate-100">
+                      <label className="text-xs font-semibold text-slate-700">Historique d&apos;envoi</label>
+                      {(selectedTask.submissions || []).map((sub: any) => (
+                        <div key={sub.id} className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                          <p>
+                            <span className="font-bold text-slate-800">
+                              {sub.submittedBy?.firstName || ''} {sub.submittedBy?.lastName || ''}
+                            </span>
+                            {' · '}
+                            {sub.submittedAt ? new Date(sub.submittedAt).toLocaleString('fr-CA') : '—'}
+                          </p>
+                          {sub.comment && <p className="mt-0.5">{sub.comment}</p>}
+                          {(sub.evidence || []).length > 0 && (
+                            <div className="flex flex-wrap gap-2 mt-1">
+                              {(sub.evidence || []).map((ev: any, i: number) => (
+                                <a key={i} href={ev.fileUrl} target="_blank" rel="noreferrer" className="text-blue-600 font-semibold underline">
+                                  {ev.type || 'Fichier'} {i + 1}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Rejection reason box */}
             {isRejecting && (
@@ -2662,7 +3191,30 @@ export default function AppRoot() {
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateStore} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveStore} className="space-y-3 text-xs">
+                <div>
+                  <label className="text-slate-500 font-medium">Organisation *</label>
+                  <select
+                    required
+                    value={newStoreOrgId || currentOrg?.id || ''}
+                    onChange={(e) => setNewStoreOrgId(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                    disabled={!currentUser?.isSuperAdmin && !!currentOrg?.id}
+                  >
+                    <option value="">— Choisir l&apos;organisation —</option>
+                    {currentUser?.isSuperAdmin
+                      ? platformOrgs.map((o: any) => (
+                          <option key={o.id} value={o.id}>{o.name}</option>
+                        ))
+                      : currentOrg
+                        ? <option value={currentOrg.id}>{currentOrg.name}</option>
+                        : null}
+                  </select>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Le magasin sera rattaché uniquement à cette organisation.
+                  </p>
+                </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2">
                   <label className="font-semibold text-slate-700">Nom du site *</label>
@@ -2717,7 +3269,13 @@ export default function AppRoot() {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div>
+                                <div className="col-span-full flex flex-wrap items-center gap-2 mb-1">
+                  <button type="button" onClick={handleGeocodeStore} disabled={geocodeLoading} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl disabled:opacity-50">
+                    {geocodeLoading ? 'Recherche…' : '📍 Localiser avec adresse / code postal (Canada)'}
+                  </button>
+                  {geocodeHint && <span className="text-[10px] text-slate-500">{geocodeHint}</span>}
+                </div>
+<div>
                   <label className="font-semibold text-slate-700">Latitude (GPS)</label>
                   <input value={newStoreLat} onChange={(e) => setNewStoreLat(e.target.value)} className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" placeholder="45.5017" />
                 </div>
@@ -2726,9 +3284,70 @@ export default function AppRoot() {
                   <input value={newStoreLng} onChange={(e) => setNewStoreLng(e.target.value)} className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" placeholder="-73.5673" />
                 </div>
               </div>
-              <div>
-                <label className="font-semibold text-slate-700">Horaires</label>
-                <input value={newStoreHours} onChange={(e) => setNewStoreHours(e.target.value)} className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" placeholder="Lun-Sam 08:00-21:00" />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-700">Horaires d&apos;ouverture</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button type="button" className="px-2 py-1 text-[10px] font-bold rounded-lg bg-slate-100 hover:bg-slate-200" onClick={() => {
+                      const w = defaultWeekHours();
+                      setWeekHours(w); setNewStoreHours(serializeWeekHours(w));
+                    }}>Lun–Ven 9–17</button>
+                    <button type="button" className="px-2 py-1 text-[10px] font-bold rounded-lg bg-slate-100 hover:bg-slate-200" onClick={() => {
+                      const w = defaultWeekHours();
+                      (['mon','tue','wed','thu','fri','sat','sun'] as const).forEach((d) => { w[d] = { open: true, from: '08:00', to: '22:00' }; });
+                      setWeekHours(w); setNewStoreHours(serializeWeekHours(w));
+                    }}>7j/7 8–22</button>
+                    <button type="button" className="px-2 py-1 text-[10px] font-bold rounded-lg bg-slate-100 hover:bg-slate-200" onClick={() => {
+                      const w = defaultWeekHours();
+                      (['mon','tue','wed','thu','fri','sat','sun'] as const).forEach((d) => { w[d] = { open: true, from: '00:00', to: '23:59' }; });
+                      setWeekHours(w); setNewStoreHours(serializeWeekHours(w));
+                    }}>24 h / 7</button>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
+                  {(['mon','tue','wed','thu','fri','sat','sun'] as const).map((day) => (
+                    <div key={day} className="flex flex-wrap items-center gap-2 px-3 py-2 bg-slate-50/50 text-xs">
+                      <label className="flex items-center gap-2 w-28 shrink-0 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!!weekHours[day]?.open}
+                          onChange={(e) => {
+                            const next = { ...weekHours, [day]: { ...weekHours[day], open: e.target.checked } };
+                            setWeekHours(next);
+                            setNewStoreHours(serializeWeekHours(next));
+                          }}
+                        />
+                        <span className="font-semibold text-slate-700">{DAY_LABELS[day]}</span>
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!weekHours[day]?.open}
+                        value={weekHours[day]?.from || '09:00'}
+                        onChange={(e) => {
+                          const next = { ...weekHours, [day]: { ...weekHours[day], from: e.target.value } };
+                          setWeekHours(next);
+                          setNewStoreHours(serializeWeekHours(next));
+                        }}
+                        className="px-2 py-1 border border-slate-200 rounded-lg bg-white disabled:opacity-40"
+                      />
+                      <span className="text-slate-400">→</span>
+                      <input
+                        type="time"
+                        disabled={!weekHours[day]?.open}
+                        value={weekHours[day]?.to || '17:00'}
+                        onChange={(e) => {
+                          const next = { ...weekHours, [day]: { ...weekHours[day], to: e.target.value } };
+                          setWeekHours(next);
+                          setNewStoreHours(serializeWeekHours(next));
+                        }}
+                        className="px-2 py-1 border border-slate-200 rounded-lg bg-white disabled:opacity-40"
+                      />
+                    </div>
+                  ))}
+                </div>
+                {serializeWeekHours(weekHours) && (
+                  <p className="text-[10px] text-slate-500">Résumé : {serializeWeekHours(weekHours)}</p>
+                )}
               </div>
               <div>
                 <label className="font-semibold text-slate-700">Notes</label>
@@ -2837,6 +3456,31 @@ export default function AppRoot() {
           </div>
         </div>
       )}
+
+      {/* Image lightbox / zoom */}
+      {lightboxSrc && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/80 flex flex-col items-center justify-center p-4"
+          onClick={() => setLightboxSrc(null)}
+        >
+          <div className="absolute top-4 right-4 flex items-center gap-2 z-10" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="px-3 py-1.5 rounded-lg bg-white/15 text-white text-xs font-bold hover:bg-white/25" onClick={() => setLightboxScale((s) => Math.min(4, +(s + 0.25).toFixed(2)))}>Zoom +</button>
+            <button type="button" className="px-3 py-1.5 rounded-lg bg-white/15 text-white text-xs font-bold hover:bg-white/25" onClick={() => setLightboxScale((s) => Math.max(0.5, +(s - 0.25).toFixed(2)))}>Zoom −</button>
+            <button type="button" className="px-3 py-1.5 rounded-lg bg-white/15 text-white text-xs font-bold hover:bg-white/25" onClick={() => setLightboxScale(1)}>100%</button>
+            <button type="button" className="px-3 py-1.5 rounded-lg bg-red-500 text-white text-xs font-bold" onClick={() => setLightboxSrc(null)}>Fermer</button>
+          </div>
+          <div className="overflow-auto max-w-[95vw] max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={lightboxSrc}
+              alt="Aperçu"
+              style={{ transform: `scale(${lightboxScale})`, transformOrigin: 'center center' }}
+              className="max-w-[90vw] max-h-[80vh] object-contain transition-transform duration-150 rounded-lg shadow-2xl"
+            />
+          </div>
+          <p className="text-white/70 text-xs mt-3">Cliquez dehors pour fermer · Zoom {Math.round(lightboxScale * 100)}%</p>
+        </div>
+      )}
+
     </div>
   );
 }

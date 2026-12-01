@@ -204,6 +204,28 @@ export class YoobicApiClient {
     return this.request<{ message: string }>(`/api/v1/stores/${id}`, { method: 'DELETE' });
   }
 
+  async geocodeStoreAddress(payload: {
+    address?: string;
+    city?: string;
+    province?: string;
+    postalCode?: string;
+    country?: string;
+    q?: string;
+  }) {
+    return this.request<{
+      latitude: number;
+      longitude: number;
+      displayName: string;
+      city?: string;
+      province?: string;
+      postalCode?: string;
+      country?: string;
+    }>('/api/v1/stores/geocode', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   // Teams
   async listTeams(params?: { storeId?: string }) {
     const query = new URLSearchParams(params as any).toString();
@@ -330,7 +352,7 @@ export class YoobicApiClient {
     return this.request<Task>(`/api/v1/tasks/${id}/start`, { method: 'POST' });
   }
 
-  async submitTask(id: string, payload: { comment?: string; checklistResponses: any; evidence: any[] }) {
+  async submitTask(id: string, payload: { comment?: string; checklistResponses?: any; evidence?: any[] }) {
     return this.request<{ task: Task; submission: any }>(`/api/v1/tasks/${id}/submit`, {
       method: 'POST',
       body: JSON.stringify(payload),

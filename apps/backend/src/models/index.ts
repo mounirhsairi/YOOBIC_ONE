@@ -185,6 +185,7 @@ Course.hasMany(Certificate, { foreignKey: 'courseId', as: 'certificates' });
 Certificate.belongsTo(Course, { foreignKey: 'courseId', as: 'course' });
 
 Organization.hasMany(StoreVisit, { foreignKey: 'organizationId', as: 'storeVisits' });
+Store.belongsTo(Organization, { foreignKey: 'organizationId', as: 'organization' });
 StoreVisit.belongsTo(Organization, { foreignKey: 'organizationId', as: 'organization' });
 Store.hasMany(StoreVisit, { foreignKey: 'storeId', as: 'visits' });
 StoreVisit.belongsTo(Store, { foreignKey: 'storeId', as: 'store' });

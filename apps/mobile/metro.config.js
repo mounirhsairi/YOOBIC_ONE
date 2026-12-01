@@ -6,13 +6,21 @@ const monorepoRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(projectRoot);
 
-// 1. Watch all files within the monorepo
 config.watchFolders = [monorepoRoot];
 
-// 2. Let Metro know where to resolve packages and in what order
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),
   path.resolve(monorepoRoot, 'node_modules'),
 ];
+
+// Resolve workspace packages source (TypeScript) without requiring dist/
+config.resolver.disableHierarchicalLookup = false;
+config.resolver.extraNodeModules = {
+  '@yoobic/api-client': path.resolve(monorepoRoot, 'packages/api-client'),
+  '@yoobic/shared-types': path.resolve(monorepoRoot, 'packages/shared-types'),
+  '@yoobic/validation': path.resolve(monorepoRoot, 'packages/validation'),
+};
+
+config.resolver.sourceExts = [...new Set([...(config.resolver.sourceExts || []), 'ts', 'tsx', 'js', 'jsx', 'json'])];
 
 module.exports = config;

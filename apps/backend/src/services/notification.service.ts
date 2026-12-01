@@ -58,12 +58,13 @@ export async function notifyTaskAssigned(params: {
     userId: params.assigneeId,
     organizationId: params.organizationId,
     type: 'TASK_ASSIGNED',
-    title: 'New task assigned',
+    title: 'Nouvelle mission assignée',
     body: params.assignerName
-      ? `${params.assignerName} assigned you: ${params.taskTitle}`
-      : `You have been assigned: ${params.taskTitle}`,
+      ? `${params.assignerName} vous a assigné la mission « ${params.taskTitle} ». Ouvrez-la pour commencer.`
+      : `Une nouvelle mission vous a été assignée : « ${params.taskTitle} ». Ouvrez-la pour commencer.`,
     entityType: 'task',
     entityId: params.taskId,
+    metadata: { taskId: params.taskId, taskTitle: params.taskTitle },
   });
 }
 
@@ -78,10 +79,11 @@ export async function notifyTaskSubmitted(params: {
     userId: params.managerId,
     organizationId: params.organizationId,
     type: 'TASK_SUBMITTED',
-    title: 'Task submitted for review',
-    body: `${params.submitterName} submitted: ${params.taskTitle}`,
+    title: 'Mission soumise pour validation',
+    body: `${params.submitterName} a soumis « ${params.taskTitle} ». Consultez les réponses et approuvez ou rejetez.`,
     entityType: 'task',
     entityId: params.taskId,
+    metadata: { taskId: params.taskId, taskTitle: params.taskTitle, submitterName: params.submitterName },
   });
 }
 
@@ -97,12 +99,13 @@ export async function notifyTaskValidated(params: {
     userId: params.assigneeId,
     organizationId: params.organizationId,
     type: params.approved ? 'TASK_APPROVED' : 'TASK_REJECTED',
-    title: params.approved ? 'Task approved' : 'Task rejected',
+    title: params.approved ? 'Mission approuvée' : 'Mission rejetée',
     body: params.approved
-      ? `Your task "${params.taskTitle}" was approved.`
-      : `Your task "${params.taskTitle}" was rejected.${params.note ? ` Note: ${params.note}` : ''}`,
+      ? `Votre mission « ${params.taskTitle} » a été approuvée. Ouvrez-la pour revoir votre compte rendu.`
+      : `Votre mission « ${params.taskTitle} » a été rejetée.${params.note ? ` Motif : ${params.note}` : ''} Vous pouvez consulter le détail.`,
     entityType: 'task',
     entityId: params.taskId,
+    metadata: { taskId: params.taskId, taskTitle: params.taskTitle, approved: params.approved, note: params.note || null },
   });
 }
 

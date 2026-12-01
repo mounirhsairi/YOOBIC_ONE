@@ -68,6 +68,38 @@ export default function HomeScreen() {
       if (tasksRes.status === 'fulfilled' && tasksRes.value.success && tasksRes.value.data) {
         const liveTasks = tasksRes.value.data || [];
         setTasks(liveTasks);
+        // Real operator stats from loaded tasks
+        const mine = liveTasks.filter(
+          (t: any) => !t.assignedUserId || t.assignedUserId === user?.id
+        );
+        const total = mine.length;
+        const done = mine.filter((t: any) =>
+          ['SUBMITTED', 'APPROVED', 'COMPLETED'].includes(t.status)
+        ).length;
+        const inProg = mine.filter((t: any) => t.status === 'IN_PROGRESS').length;
+        const todo = mine.filter((t: any) =>
+          ['TODO', 'SCHEDULED', 'PENDING'].includes(t.status) || !t.status
+        ).length;
+        const approved = mine.filter((t: any) =>
+          ['APPROVED', 'COMPLETED'].includes(t.status)
+        ).length;
+        setAnalytics({
+          totalTasks: total,
+          completionRate: total > 0 ? Math.round((done / total) * 100) : 0,
+          overdueTasks: mine.filter(
+            (t: any) =>
+              t.dueDate &&
+              new Date(t.dueDate) < new Date() &&
+              !['APPROVED', 'COMPLETED', 'SUBMITTED'].includes(t.status)
+          ).length,
+          byStatus: {
+            TODO: todo,
+            IN_PROGRESS: inProg,
+            SUBMITTED: mine.filter((t: any) => t.status === 'SUBMITTED').length,
+            APPROVED: approved,
+            REJECTED: mine.filter((t: any) => t.status === 'REJECTED').length,
+          },
+        });
         if (orgId) {
           await offlineSyncEngine.cacheTasks(orgId, liveTasks);
         }
@@ -92,7 +124,7 @@ export default function HomeScreen() {
 
       if (!isAnyOnlineSuccess && orgId) {
         setIsOfflineMode(true);
-        const cached = await offlineSyncEngine.getCachedTasks(orgId);
+        const cached = await offlineSyncEngine.getCachedTasks(orgId).catch(() => []);
         if (cached && cached.length > 0) {
           const pending = cached.filter((t) => t.status === 'PENDING' || t.status === 'TODO').length;
           const inProgress = cached.filter((t) => t.status === 'IN_PROGRESS').length;
@@ -156,6 +188,27 @@ export default function HomeScreen() {
     }
   };
 
+  const handleNotificationPress = async (n: any) => {
+    try {
+      if (!n.isRead && n.id) {
+        await mobileApiClient.markNotificationAsRead?.(n.id);
+        setNotifications((prev) =>
+          prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x))
+        );
+        setUnreadNotificationsCount((c) => Math.max(0, c - 1));
+      }
+    } catch { /* ignore */ }
+    setIsNotificationsModalVisible(false);
+    const taskId = n.metadata?.entityId || n.metadata?.taskId || n.entityId;
+    const entityType = n.metadata?.entityType || (taskId ? 'task' : null);
+    if (entityType === 'task' && taskId) {
+      router.push(`/mission/${taskId}`);
+      return;
+    }
+    // fallback: missions tab
+    router.push('/(tabs)/tasks');
+  };
+
   const handleMarkAllNotificationsRead = async () => {
     try {
       await mobileApiClient.markAllNotificationsAsRead();
@@ -165,11 +218,79 @@ export default function HomeScreen() {
     } catch {}
   };
 
-  const handleOpenCalendar = () => {
-    Alert.alert(
-      'Planning & Calendrier des Missions 📅',
-      `Aujourd'hui : ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}\n\n• 07h00 - 08h00 : Relevé de température frigo\n• 09h00 - 10h00 : Contrôle balisage linéaire\n• 14h00 - 14h30 : Tournée sécurité magasin`
-    );
+  const [calendarVisible, setCalendarVisible] = useState(false);
+
+  const handleOpenCalendar = () => setCalendarVisible(true);
+
+  const statusFr: Record<string, string> = {
+    TODO: 'À faire',
+    SCHEDULED: 'Planifiée',
+    IN_PROGRESS: 'En cours',
+    SUBMITTED: 'Soumise',
+    APPROVED: 'Approuvée',
+    REJECTED: 'Rejetée',
+    COMPLETED: 'Terminée',
+    CANCELLED: 'Annulée',
+  };
+
+  const statusColor: Record<string, { bg: string; text: string }> = {
+    TODO: { bg: '#EFF6FF', text: '#2563EB' },
+    SCHEDULED: { bg: '#F5F3FF', text: '#7C3AED' },
+    IN_PROGRESS: { bg: '#FFF7ED', text: '#EA580C' },
+    SUBMITTED: { bg: '#ECFEFF', text: '#0891B2' },
+    APPROVED: { bg: '#ECFDF5', text: '#059669' },
+    COMPLETED: { bg: '#ECFDF5', text: '#059669' },
+    REJECTED: { bg: '#FEF2F2', text: '#DC2626' },
+    CANCELLED: { bg: '#F1F5F9', text: '#64748B' },
+  };
+
+  const dayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const formatDayHeader = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
+    const date = new Date(y, m - 1, d);
+    const today = new Date();
+    const tomorrow = new Date();
+    tomorrow.setDate(today.getDate() + 1);
+    if (dayKey(today) === key) return "Aujourd'hui";
+    if (dayKey(tomorrow) === key) return 'Demain';
+    return date.toLocaleDateString('fr-CA', { weekday: 'long', day: 'numeric', month: 'long' });
+  };
+
+  const calendarGroups = (() => {
+    const map = new Map<string, any[]>();
+    (tasks || []).forEach((task: any) => {
+      const raw = task.dueDate || task.createdAt;
+      if (!raw) return;
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return;
+      const key = dayKey(d);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(task);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, items]) => ({
+        key,
+        label: formatDayHeader(key),
+        items: items.sort((a: any, b: any) => {
+          const ta = new Date(a.dueDate || a.createdAt).getTime();
+          const tb = new Date(b.dueDate || b.createdAt).getTime();
+          return ta - tb;
+        }),
+      }));
+  })();
+
+  const calendarStats = {
+    total: (tasks || []).length,
+    overdue: (tasks || []).filter(
+      (t: any) =>
+        t.dueDate &&
+        new Date(t.dueDate) < new Date() &&
+        !['SUBMITTED', 'APPROVED', 'COMPLETED', 'CANCELLED'].includes(t.status)
+    ).length,
+    today: calendarGroups.find((g) => g.label === "Aujourd'hui")?.items.length || 0,
   };
 
   const todoCount = (analytics.byStatus?.PENDING || 0) + (analytics.byStatus?.TODO || 0);
@@ -503,6 +624,127 @@ export default function HomeScreen() {
       </Modal>
 
       {/* Interactive Notifications Modal */}
+      
+      <Modal visible={calendarVisible} transparent animationType="slide" onRequestClose={() => setCalendarVisible(false)}>
+        <View style={styles.calOverlay}>
+          <View style={styles.calSheet}>
+            {/* Header */}
+            <View style={styles.calHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.calTitle}>Calendrier</Text>
+                <Text style={styles.calSubtitle}>
+                  {new Date().toLocaleDateString('fr-CA', {
+                    weekday: 'long',
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.calCloseBtn} onPress={() => setCalendarVisible(false)}>
+                <Text style={styles.calCloseText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Summary chips */}
+            <View style={styles.calStatsRow}>
+              <View style={styles.calStatChip}>
+                <Text style={styles.calStatNum}>{calendarStats.total}</Text>
+                <Text style={styles.calStatLabel}>Total</Text>
+              </View>
+              <View style={[styles.calStatChip, { backgroundColor: '#EFF6FF' }]}>
+                <Text style={[styles.calStatNum, { color: '#2563EB' }]}>{calendarStats.today}</Text>
+                <Text style={styles.calStatLabel}>Aujourd'hui</Text>
+              </View>
+              <View style={[styles.calStatChip, { backgroundColor: calendarStats.overdue ? '#FEF2F2' : '#F8FAFC' }]}>
+                <Text style={[styles.calStatNum, { color: calendarStats.overdue ? '#DC2626' : '#64748B' }]}>
+                  {calendarStats.overdue}
+                </Text>
+                <Text style={styles.calStatLabel}>En retard</Text>
+              </View>
+            </View>
+
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingBottom: 24 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {calendarGroups.length === 0 ? (
+                <View style={styles.calEmpty}>
+                  <Text style={styles.calEmptyEmoji}>📅</Text>
+                  <Text style={styles.calEmptyTitle}>Aucune mission planifiée</Text>
+                  <Text style={styles.calEmptyText}>
+                    Les missions avec une date d'échéance apparaîtront ici, groupées par jour.
+                  </Text>
+                </View>
+              ) : (
+                calendarGroups.map((group) => (
+                  <View key={group.key} style={styles.calDayBlock}>
+                    <View style={styles.calDayHeader}>
+                      <View style={styles.calDayDot} />
+                      <Text style={styles.calDayLabel}>{group.label}</Text>
+                      <View style={styles.calDayBadge}>
+                        <Text style={styles.calDayBadgeText}>{group.items.length}</Text>
+                      </View>
+                    </View>
+
+                    {group.items.map((task: any) => {
+                      const when = new Date(task.dueDate || task.createdAt);
+                      const timeLabel = when.toLocaleTimeString('fr-CA', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const isOverdue =
+                        task.dueDate &&
+                        new Date(task.dueDate) < new Date() &&
+                        !['SUBMITTED', 'APPROVED', 'COMPLETED', 'CANCELLED'].includes(task.status);
+                      const colors = statusColor[task.status] || { bg: '#F1F5F9', text: '#475569' };
+                      return (
+                        <TouchableOpacity
+                          key={task.id}
+                          style={[styles.calCard, isOverdue && styles.calCardOverdue]}
+                          activeOpacity={0.75}
+                          onPress={() => {
+                            setCalendarVisible(false);
+                            router.push(`/mission/${task.id}`);
+                          }}
+                        >
+                          <View style={styles.calCardLeft}>
+                            <Text style={[styles.calCardTime, isOverdue && { color: '#DC2626' }]}>
+                              {task.dueDate ? timeLabel : '—'}
+                            </Text>
+                            {isOverdue ? <Text style={styles.calOverdueTag}>Retard</Text> : null}
+                          </View>
+                          <View style={styles.calCardBody}>
+                            <Text style={styles.calCardTitle} numberOfLines={2}>
+                              {task.title}
+                            </Text>
+                            {task.store?.name ? (
+                              <Text style={styles.calCardStore} numberOfLines={1}>
+                                📍 {task.store.name}
+                                {task.store.code ? ` (${task.store.code})` : ''}
+                              </Text>
+                            ) : null}
+                            <View style={styles.calCardFooter}>
+                              <View style={[styles.calStatusPill, { backgroundColor: colors.bg }]}>
+                                <Text style={[styles.calStatusText, { color: colors.text }]}>
+                                  {statusFr[task.status] || task.status}
+                                </Text>
+                              </View>
+                              <Text style={styles.calOpenLink}>Ouvrir →</Text>
+                            </View>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={isNotificationsModalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.searchModalContent}>
@@ -524,13 +766,40 @@ export default function HomeScreen() {
                 <Text style={styles.noResultsText}>Aucune notification récente.</Text>
               ) : (
                 notifications.map((n) => (
-                  <View key={n.id} style={[styles.notifItem, !n.isRead && styles.notifItemUnread]}>
-                    <Text style={styles.notifItemTitle}>{n.title}</Text>
-                    <Text style={styles.notifItemMessage}>{n.message}</Text>
-                    <Text style={styles.notifItemDate}>
-                      {new Date(n.createdAt || Date.now()).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                    </Text>
-                  </View>
+                  <TouchableOpacity
+                    key={n.id}
+                    style={[styles.notifItem, !n.isRead && styles.notifItemUnread]}
+                    activeOpacity={0.7}
+                    onPress={() => handleNotificationPress(n)}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                      <Text style={[styles.notifItemTitle, { flex: 1 }]}>{n.title}</Text>
+                      {!n.isRead && (
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#2563EB', marginTop: 4, marginLeft: 8 }} />
+                      )}
+                    </View>
+                    <Text style={styles.notifItemMessage}>{n.body || n.message}</Text>
+                    {n.metadata?.taskTitle ? (
+                      <Text style={{ fontSize: 11, color: '#2563EB', marginTop: 4, fontWeight: '600' }}>
+                        Mission : {n.metadata.taskTitle}
+                      </Text>
+                    ) : null}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
+                      <Text style={styles.notifItemDate}>
+                        {n.createdAt
+                          ? new Date(n.createdAt).toLocaleString('fr-CA', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : ''}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#2563EB', fontWeight: '700' }}>
+                        {n.metadata?.entityType === 'task' || n.metadata?.taskId ? 'Voir la mission →' : 'Ouvrir →'}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
                 ))
               )}
             </ScrollView>
@@ -1125,4 +1394,203 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#94A3B8',
   },
+
+  calOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  calSheet: {
+    backgroundColor: '#F8FAFC',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '88%',
+    minHeight: '55%',
+    paddingTop: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  calHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    marginBottom: 12,
+  },
+  calTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  calSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+    textTransform: 'capitalize',
+  },
+  calCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calCloseText: {
+    fontSize: 16,
+    color: '#475569',
+    fontWeight: '700',
+  },
+  calStatsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 16,
+  },
+  calStatChip: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  calStatNum: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  calStatLabel: {
+    fontSize: 10,
+    color: '#64748B',
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  calEmpty: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+  },
+  calEmptyEmoji: { fontSize: 40, marginBottom: 12 },
+  calEmptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 6,
+  },
+  calEmptyText: {
+    fontSize: 13,
+    color: '#94A3B8',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  calDayBlock: {
+    marginBottom: 18,
+  },
+  calDayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+    gap: 8,
+  },
+  calDayDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#2563EB',
+  },
+  calDayLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+    textTransform: 'capitalize',
+  },
+  calDayBadge: {
+    backgroundColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  calDayBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  calCard: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  calCardOverdue: {
+    borderColor: '#FECACA',
+    backgroundColor: '#FFF7F7',
+  },
+  calCardLeft: {
+    width: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+    borderRightWidth: 1,
+    borderRightColor: '#F1F5F9',
+    paddingRight: 8,
+  },
+  calCardTime: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  calOverdueTag: {
+    marginTop: 4,
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#DC2626',
+    textTransform: 'uppercase',
+  },
+  calCardBody: {
+    flex: 1,
+  },
+  calCardTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 4,
+  },
+  calCardStore: {
+    fontSize: 12,
+    color: '#64748B',
+    marginBottom: 8,
+  },
+  calCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  calStatusPill: {
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  calStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  calOpenLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+
 });

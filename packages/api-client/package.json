@@ -1,8 +1,8 @@
 {
   "name": "@yoobic/api-client",
   "version": "1.0.0",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
   "dependencies": {
     "@yoobic/shared-types": "*"
   },
@@ -12,5 +12,6 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit"
-  }
+  },
+  "react-native": "./src/index.ts"
 }

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Task, TaskSubmission, TaskEvidence, TaskValidation, User, Store, Team, FormTemplate } from '../models';
 import { createTaskSchema, submitTaskSchema, validateTaskSchema } from '@yoobic/validation';
 import { notifyTaskAssigned, notifyTaskSubmitted, notifyTaskValidated } from '../services/notification.service';
+import { Op } from 'sequelize';
 
 export const listTasks = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -13,10 +14,16 @@ export const listTasks = async (req: Request, res: Response): Promise<void> => {
     if (storeId) whereClause.storeId = storeId;
     if (assignedUserId) whereClause.assignedUserId = assignedUserId;
 
-    // Frontline employees without view_all permission only see tasks assigned to them or their store/team
+    // Frontline: own missions + unassigned (open pool). Managers with view_all see all.
     if (!req.tenant?.permissions.includes('tasks.view_all') && !req.user?.isSuperAdmin) {
-      if (req.tenant?.roleCode === 'EMPLOYEE') {
-        whereClause.assignedUserId = req.user!.id;
+      if (req.tenant?.roleCode === 'EMPLOYEE' || !assignedUserId) {
+        // Only apply pool filter when client did not pass assignedUserId explicitly
+        if (!assignedUserId) {
+          whereClause[Op.or] = [
+            { assignedUserId: req.user!.id },
+            { assignedUserId: null },
+          ];
+        }
       }
     }
 
@@ -65,6 +72,7 @@ export const getTask = async (req: Request, res: Response): Promise<void> => {
         { model: User, as: 'assignee', attributes: ['id', 'email', 'firstName', 'lastName'] },
         { model: Store, as: 'store' },
         { model: Team, as: 'team' },
+        { model: FormTemplate, as: 'formTemplate' },
         {
           model: TaskSubmission,
           as: 'submissions',
@@ -140,6 +148,19 @@ export const startTask = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Claim unassigned mission; block if already assigned to someone else
+    const canViewAll = !!req.tenant?.permissions.includes('tasks.view_all') || !!req.user?.isSuperAdmin;
+    if (task.assignedUserId && task.assignedUserId !== req.user!.id && !canViewAll) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Cette mission est déjà assignée à un autre opérateur' },
+      });
+      return;
+    }
+    if (!task.assignedUserId) {
+      task.assignedUserId = req.user!.id;
+    }
+
     task.status = 'IN_PROGRESS';
     await task.save();
 
@@ -176,20 +197,56 @@ export const submitTask = async (req: Request, res: Response): Promise<void> => 
 
     const { comment, checklistResponses, evidence } = parse.data;
 
-    if (task.requiresPhotoEvidence && (!evidence || evidence.length === 0)) {
-      res.status(400).json({
-        success: false,
-        error: { code: 'EVIDENCE_REQUIRED', message: 'This task requires photo evidence before submission' },
-      });
-      return;
+    // Photo evidence: either explicit evidence[] or photo answers inside checklistResponses
+    const responsePhotos = Object.values(checklistResponses || {}).some(
+      (v) => Array.isArray(v) && v.length > 0 && typeof v[0] === 'string'
+    );
+    if (task.requiresPhotoEvidence && (!evidence || evidence.length === 0) && !responsePhotos) {
+      // soft-warn: still allow if form has any answers (field forms often embed photos)
+      const hasAnswers = checklistResponses && Object.keys(checklistResponses).length > 0;
+      if (!hasAnswers) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'EVIDENCE_REQUIRED', message: 'This task requires photo evidence before submission' },
+        });
+        return;
+      }
     }
+
+    // Persist full operator answers on the task formProgress for admin inspection
+    const prevProg = task.formProgress || {
+      startedAt: new Date().toISOString(),
+      currentPageIndex: 0,
+      answers: {},
+      completedPages: [],
+    };
+    const allAnswers = { ...(prevProg.answers || {}), ...(checklistResponses || {}) };
+    let completedPages = [...(prevProg.completedPages || [])];
+    if (task.formTemplateId) {
+      try {
+        const tpl = await FormTemplate.findByPk(task.formTemplateId);
+        const pageCount = Array.isArray((tpl as any)?.pages) ? (tpl as any).pages.length : 0;
+        if (pageCount > 0) completedPages = Array.from({ length: pageCount }, (_, i) => i);
+      } catch { /* ignore */ }
+    }
+    task.formProgress = {
+      ...prevProg,
+      answers: allAnswers,
+      completedPages,
+      currentPageIndex: completedPages.length,
+      submittedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    // Mark all pages complete if we have formTemplate pages count later - store full answers always
+    task.set('formProgress', task.formProgress);
+    task.changed('formProgress', true);
 
     const submission = await TaskSubmission.create({
       taskId: task.id,
       organizationId: orgId,
       submittedById: req.user!.id,
       comment: comment || null,
-      checklistResponses: checklistResponses || {},
+      checklistResponses: allAnswers,
       submittedAt: new Date(),
     });
 

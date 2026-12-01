@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { Organization, Membership, User, Role, Region, Store, Team, Permission } from '../models';
+import { geocodeCanadaAddress } from '../services/geocode.service';
 import { createOrganizationSchema, createStoreSchema, createTeamSchema, inviteEmployeeSchema } from '@yoobic/validation';
 
 export const listOrganizations = async (req: Request, res: Response): Promise<void> => {
@@ -226,16 +227,47 @@ export const createRegion = async (req: Request, res: Response): Promise<void> =
 
 export const createStore = async (req: Request, res: Response): Promise<void> => {
   try {
-    const orgId = req.tenant!.organizationId;
+    const tenantOrgId = req.tenant!.organizationId;
     const parse = createStoreSchema.safeParse(req.body);
     if (!parse.success) {
       res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', details: parse.error.format() } });
       return;
     }
-    const store = await Store.create({
-      ...parse.data,
-      organizationId: orgId,
-    } as any);
+    // Super Admin can choose target organization; others always use their tenant org
+    const isSuper = !!(req as any).user?.isSuperAdmin;
+    let targetOrgId = tenantOrgId;
+    if (isSuper && parse.data.organizationId) {
+      const org = await Organization.findByPk(parse.data.organizationId);
+      if (!org) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Organisation introuvable' } });
+        return;
+      }
+      targetOrgId = parse.data.organizationId;
+    }
+    const { organizationId: _ignored, ...storeFields } = parse.data as any;
+    let payload: any = { ...storeFields, organizationId: targetOrgId };
+    // Auto-geocode Canada address if GPS missing
+    if ((payload.latitude == null || payload.longitude == null) && (payload.address || payload.postalCode || payload.city)) {
+      try {
+        const geo = await geocodeCanadaAddress({
+          address: payload.address,
+          city: payload.city,
+          province: payload.province,
+          postalCode: payload.postalCode,
+          country: payload.country || 'Canada',
+        });
+        if (geo) {
+          payload.latitude = payload.latitude ?? geo.latitude;
+          payload.longitude = payload.longitude ?? geo.longitude;
+          if (!payload.city && geo.city) payload.city = geo.city;
+          if (!payload.province && geo.province) payload.province = geo.province;
+          if (!payload.postalCode && geo.postalCode) payload.postalCode = geo.postalCode;
+        }
+      } catch (e) {
+        console.warn('[createStore] geocode failed', e);
+      }
+    }
+    const store = await Store.create(payload as any);
     res.status(201).json({ success: true, data: store });
   } catch (error: any) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error.message } });
@@ -244,10 +276,16 @@ export const createStore = async (req: Request, res: Response): Promise<void> =>
 
 export const getStores = async (req: Request, res: Response): Promise<void> => {
   try {
-    const orgId = req.tenant!.organizationId;
+    const tenantOrgId = req.tenant!.organizationId;
+    const isSuper = !!(req as any).user?.isSuperAdmin;
+    const filterOrg = typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined;
+    const orgId = isSuper && filterOrg ? filterOrg : tenantOrgId;
     const stores = await Store.findAll({
       where: { organizationId: orgId },
-      include: [{ model: Team, as: 'teams' }],
+      include: [
+        { model: Team, as: 'teams' },
+        { model: Organization, as: 'organization', attributes: ['id', 'name', 'slug'] },
+      ],
     });
     res.json({ success: true, data: stores });
   } catch (error: any) {
@@ -412,10 +450,23 @@ export const getStore = async (req: Request, res: Response): Promise<void> => {
 
 export const updateStore = async (req: Request, res: Response): Promise<void> => {
   try {
-    const orgId = req.tenant!.organizationId;
-    const store = await Store.findOne({ where: { id: req.params.id, organizationId: orgId } });
+    const tenantOrgId = req.tenant!.organizationId;
+    const isSuper = !!(req as any).user?.isSuperAdmin;
+    const store = await Store.findOne({
+      where: isSuper ? { id: req.params.id } : { id: req.params.id, organizationId: tenantOrgId },
+    });
     if (!store) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Store not found' } }); return; }
-    await store.update(req.body);
+    const body = { ...req.body };
+    if (!isSuper) {
+      delete body.organizationId; // non-super cannot move store to another org
+    } else if (body.organizationId) {
+      const org = await Organization.findByPk(body.organizationId);
+      if (!org) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Organisation introuvable' } });
+        return;
+      }
+    }
+    await store.update(body);
     res.json({ success: true, data: store });
   } catch (error: any) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error.message } });
@@ -527,6 +578,30 @@ export const activateOrganization = async (req: Request, res: Response): Promise
     org.status = 'ACTIVE';
     await org.save();
     res.json({ success: true, data: org });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error.message } });
+  }
+};
+
+export const geocodeAddress = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { address, city, province, postalCode, country, q } = req.body || {};
+    const result = await geocodeCanadaAddress({
+      address,
+      city,
+      province,
+      postalCode,
+      country: country || 'Canada',
+      freeText: q,
+    });
+    if (!result) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Adresse introuvable au Canada. Vérifiez le code postal et la rue.' },
+      });
+      return;
+    }
+    res.json({ success: true, data: result });
   } catch (error: any) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error.message } });
   }

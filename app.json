@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "2c7ed82d-bb6b-4964-a9b7-7e415df2b3a1"
+      }
+    },
+    "android": {
+      "package": "com.mounir1.yoobiconeplatform"
+    }
+  }
+}

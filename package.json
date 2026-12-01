@@ -18,7 +18,9 @@
     "db:check": "node scripts/check-db.js",
     "db:up": "docker compose up -d mysql redis",
     "db:down": "docker compose stop mysql redis",
-    "dev:backend:sqlite": "DB_DIALECT=sqlite npm run --workspace=@yoobic/backend dev"
+    "dev:backend:sqlite": "DB_DIALECT=sqlite npm run --workspace=@yoobic/backend dev",
+    "eas-build-pre-install": "npm install --package-lock-only || true",
+    "eas-build-post-install": "npm run build --workspace=@yoobic/shared-types --if-present; npm run build --workspace=@yoobic/validation --if-present; npm run build --workspace=@yoobic/api-client --if-present; true"
   },
   "dependencies": {
     "react": "18.3.1",

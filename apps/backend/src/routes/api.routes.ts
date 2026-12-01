@@ -47,6 +47,7 @@ router.delete('/regions/:id', authenticateToken, requireTenant, requirePermissio
 // Stores
 router.get('/stores', authenticateToken, requireTenant, orgController.getStores);
 router.post('/stores', authenticateToken, requireTenant, requirePermission('stores.manage'), orgController.createStore);
+router.post('/stores/geocode', authenticateToken, requireTenant, requirePermission('stores.manage'), orgController.geocodeAddress);
 router.get('/stores/:id', authenticateToken, requireTenant, orgController.getStore);
 router.patch('/stores/:id', authenticateToken, requireTenant, requirePermission('stores.manage'), orgController.updateStore);
 router.delete('/stores/:id', authenticateToken, requireTenant, requirePermission('stores.manage'), orgController.deleteStore);

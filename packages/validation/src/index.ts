@@ -51,6 +51,8 @@ export const inviteEmployeeSchema = z.object({
 });
 
 export const createStoreSchema = z.object({
+  /** Super Admin may assign store to a chosen organization */
+  organizationId: z.string().uuid().optional(),
   name: z.string().min(1),
   code: z.string().min(1),
   districtId: z.string().uuid().optional(),

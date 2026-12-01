@@ -76,10 +76,14 @@ export default function TasksScreen() {
         }
       }
     } catch (err) {
-      console.warn('[TasksScreen] Error loading tasks, reading offline cache:', err);
+      console.warn('[TasksScreen] Error loading tasks:', err);
       if (orgId) {
-        const cached = await offlineSyncEngine.getCachedTasks(orgId);
-        if (cached) setTasks(cached);
+        try {
+          const cached = await offlineSyncEngine.getCachedTasks(orgId);
+          if (cached?.length) setTasks(cached);
+        } catch (cacheErr) {
+          console.warn('[TasksScreen] Offline cache unavailable:', cacheErr);
+        }
       }
     } finally {
       setIsLoading(false);
@@ -382,9 +386,10 @@ export default function TasksScreen() {
       }
     }
     if (profileTab === 'todo') {
-      if (t.status === 'APPROVED' || t.status === 'COMPLETED') return false;
+      // À faire: not yet sent / validated
+      if (['SUBMITTED', 'APPROVED', 'COMPLETED', 'REJECTED', 'CANCELLED'].includes(t.status)) return false;
     } else if (profileTab === 'done') {
-      if (t.status !== 'APPROVED' && t.status !== 'COMPLETED' && t.status !== 'SUBMITTED') return false;
+      if (!['APPROVED', 'COMPLETED', 'SUBMITTED', 'REJECTED'].includes(t.status)) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -395,8 +400,10 @@ export default function TasksScreen() {
     return true;
   });
 
-  const todoCount = tasks.filter((t) => (!selectedStore || t.storeId === selectedStore.id) && t.status !== 'APPROVED' && t.status !== 'COMPLETED').length;
-  const doneCount = tasks.filter((t) => (!selectedStore || t.storeId === selectedStore.id) && (t.status === 'APPROVED' || t.status === 'COMPLETED' || t.status === 'SUBMITTED')).length;
+  const todoStatuses = (s: string) => !['SUBMITTED', 'APPROVED', 'COMPLETED', 'REJECTED', 'CANCELLED'].includes(s);
+  const doneStatuses = (s: string) => ['SUBMITTED', 'APPROVED', 'COMPLETED', 'REJECTED'].includes(s);
+  const todoCount = tasks.filter((t) => (!selectedStore || t.storeId === selectedStore.id) && todoStatuses(t.status)).length;
+  const doneCount = tasks.filter((t) => (!selectedStore || t.storeId === selectedStore.id) && doneStatuses(t.status)).length;
 
   // -------------------------------------------------------------
   // VIEW 1: SITES DIRECTORY
@@ -431,8 +438,8 @@ export default function TasksScreen() {
         >
           {stores.map((site) => {
             const siteTasks = tasks.filter((t) => t.storeId === site.id);
-            const siteTodo = siteTasks.filter((t) => t.status !== 'APPROVED' && t.status !== 'COMPLETED').length;
-            const siteDone = siteTasks.filter((t) => t.status === 'APPROVED' || t.status === 'COMPLETED').length;
+            const siteTodo = siteTasks.filter((t) => !['SUBMITTED', 'APPROVED', 'COMPLETED', 'REJECTED', 'CANCELLED'].includes(t.status)).length;
+            const siteDone = siteTasks.filter((t) => ['SUBMITTED', 'APPROVED', 'COMPLETED', 'REJECTED'].includes(t.status)).length;
             const completion = siteTasks.length > 0 ? Math.round((siteDone / siteTasks.length) * 100) : 0;
 
             return (
